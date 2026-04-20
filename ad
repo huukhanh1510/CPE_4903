@@ -1,0 +1,153 @@
+import os
+import shutil
+import base64
+import cv2
+import numpy as np
+from IPython.display import display, HTML
+from sklearn.metrics.pairwise import cosine_similarity
+
+comparison_files = [
+    "a_live.jpg",
+    "b_side.jpg",
+    "c_glasses.jpg",
+    "d_modified.jpg",
+    "e_selfie_diff.jpg",
+    "f_5years.jpg",
+    "g_lookalike1.jpg",
+    "h_lookalike2.jpg"
+]
+
+results = []
+
+def image_to_html(path, width=100):
+    with open(path, "rb") as f:
+        data = base64.b64encode(f.read()).decode()
+    return f'<img src="data:image/jpeg;base64,{data}" width="{width}">'
+
+ref_html = image_to_html(REF_PATH, 100)
+
+for fname in comparison_files:
+    source_path = os.path.join(IMAGE_DIR, fname)
+    shutil.copy(source_path, COMP_PATH)
+
+    comp_working_path = COMP_PATH
+    comp_embedding = None
+    comp_enhanced = False
+    comp_backend_used = None
+    comp_detection_backends = ["opencv", "ssd", "mtcnn", "retinaface"]
+
+    if USE_FACE_CROPPING:
+        comp_cropped_path = COMP_PATH.replace(".jpg", "_cropped.jpg")
+        try:
+            face_objs = DeepFace.extract_faces(
+                img_path=COMP_PATH,
+                detector_backend="retinaface",
+                enforce_detection=True,
+                align=True
+            )
+
+            if face_objs and len(face_objs) > 0:
+                face_array = face_objs[0]["face"]
+                face_array = (face_array * 255).astype(np.uint8)
+
+                if face_array.shape[0] != 224 or face_array.shape[1] != 224:
+                    face_array = cv2.resize(face_array, (224, 224))
+
+                face_bgr = cv2.cvtColor(face_array, cv2.COLOR_RGB2BGR)
+                cv2.imwrite(comp_cropped_path, face_bgr)
+                comp_working_path = comp_cropped_path
+        except Exception:
+            pass
+
+    for backend in comp_detection_backends:
+        try:
+            comp_embedding = DeepFace.represent(
+                img_path=comp_working_path,
+                model_name="Facenet512",
+                detector_backend=backend,
+                enforce_detection=True
+            )[0]["embedding"]
+            comp_backend_used = backend
+            break
+        except Exception:
+            continue
+
+    if comp_embedding is None:
+        results.append({
+            "file": fname,
+            "similarity": "N/A",
+            "result": "FACE NOT DETECTED",
+            "color": "salmon",
+            "bar_html": "<span style='color:red; font-weight:bold;'>No face detected</span>"
+        })
+        continue
+
+    similarity = cosine_similarity([ref_embedding], [comp_embedding])[0][0]
+
+    if similarity > SIMILARITY_THRESHOLD:
+        result = "MATCH"
+        color = "lightgreen"
+        bar_color = "green"
+    elif 0.5 <= similarity <= 0.6:
+        result = "BORDERLINE"
+        color = "yellow"
+        bar_color = "gold"
+    else:
+        result = "NO MATCH"
+        color = "salmon"
+        bar_color = "red"
+
+    bar_length = 50
+    filled = max(0, int(similarity * bar_length))
+    empty = bar_length - filled
+    threshold_pos = int(SIMILARITY_THRESHOLD * bar_length)
+
+    filled_bar = f"<span style='color:{bar_color}; font-weight:bold;'>{'█' * filled}</span>"
+    empty_bar = f"<span style='color:black;'>{'█' * empty}</span>"
+
+    bar_html = f"""
+    <div style="font-family:monospace; font-size:16px; line-height:1.2;">
+        <div>[{filled_bar}{empty_bar}] {similarity*100:.1f}%</div>
+        <div>0%{' ' * 28}100%</div>
+        <div style="margin-left:{threshold_pos * 8}px;">↑ {SIMILARITY_THRESHOLD}</div>
+    </div>
+    """
+
+    results.append({
+        "file": fname,
+        "similarity": f"{similarity:.4f}",
+        "result": result,
+        "color": color,
+        "bar_html": bar_html
+    })
+
+rows = ""
+for r in results:
+    comp_path = os.path.join(IMAGE_DIR, r["file"])
+    comp_html = image_to_html(comp_path, 100)
+
+    rows += f"""
+    <tr>
+        <td>{ref_html}<br><b>ref_image.jpg</b></td>
+        <td>{comp_html}<br><b>{r['file']}</b></td>
+        <td>{r['similarity']}</td>
+        <td>{r['bar_html']}</td>
+        <td style="background-color:{r['color']}; font-weight:bold; padding:10px;">{r['result']}</td>
+    </tr>
+    """
+
+html = f"""
+<h2>Face Similarity Matrix</h2>
+<table border="1" style="border-collapse:collapse; text-align:center; font-family:Arial;">
+    <tr>
+        <th>Enrolled Image</th>
+        <th>Comparison Image</th>
+        <th>Similarity Value</th>
+        <th>Similarity Visualization</th>
+        <th>Result</th>
+    </tr>
+    {rows}
+</table>
+"""
+
+display(HTML(html))
